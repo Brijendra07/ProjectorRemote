@@ -134,6 +134,7 @@ def pulse_samples():
         t = NOW - DAY + i * 300
         out.append([t, round(18 + 12 * math.sin(i / 17) + (i * 7 % 9), 1), round(44 + 6 * math.sin(i / 41), 1),
                     round(47 + 5 * math.sin(i / 23), 1), 96, True])
+    out[-1][1:3] = [17, 44]
     return {"samples": out}
 
 
@@ -187,26 +188,27 @@ def item(i, kind, text, amount=None, category=None, due=None, done=False, **data
 
 
 def daybook_items():
-    at = lambda days, hours=0: (NOW + days * DAY + hours * 3600) * 1000
+    midnight = NOW - (NOW + 19800) % DAY
+    at = lambda days, hour=8: int((midnight + days * DAY + hour * 3600) * 1000)
     items = []
     add = lambda *a, **k: items.append(item(len(items), *a, **k))
-    add("todo", "Send project update to client", due=at(0, 3), project="Work", prio=3)
-    add("todo", "Pay electricity bill", due=at(0, 6), project="Home", prio=2)
-    add("todo", "Morning walk", due=at(1), project="Health")
-    add("todo", "Plan weekend trip", due=at(3), project="Personal",
+    add("todo", "Send project update to client", due=at(0, 17), project="Work", prio=3)
+    add("todo", "Pay electricity bill", due=at(0, 20), project="Home", prio=2)
+    add("todo", "Morning walk", due=at(1, 7), project="Health")
+    add("todo", "Plan weekend trip", due=at(3, 11), project="Personal",
         subs=[{"t": "Book train", "d": True}, {"t": "Pick a hotel", "d": False}])
-    add("todo", "Renew domain", due=at(9), project="Work")
+    add("todo", "Renew domain", due=at(9, 10), project="Work")
     add("todo", "Back up photos", done=True)
     add("account", "Cash", type="cash", opening=3000)
     add("account", "UPI", type="upi", opening=18000)
     add("account", "Bank", type="bank", opening=52000)
     bank, upi, cash = "demo-8", "demo-7", "demo-6"
-    add("expense", "Freelance payment", 24000, "Freelance", at(0, -5), type="income", account=bank)
+    add("expense", "Freelance payment", 24000, "Freelance", at(0), type="income", account=bank)
     for text, amt, cat, acc, ago in [("Groceries", 1450, "Groceries", upi, 0), ("Petrol", 600, "Fuel", upi, 0),
                                      ("Tea and snacks", 120, "Food", cash, 0), ("Internet bill", 799, "Bills", bank, 1),
                                      ("Dinner out", 860, "Food", upi, 2), ("Sketchbook", 450, "Art", cash, 3),
                                      ("Bus pass", 900, "Transport", upi, 5)]:
-        add("expense", text, amt, cat, at(-ago, -1), type="expense", account=acc)
+        add("expense", text, amt, cat, at(-ago), type="expense", account=acc)
     add("budget", "", 20000, "")
     add("budget", "Food", 4000, "Food")
     add("recurring", "House rent", 8000, "Home", at(12), type="expense", every="month", account=bank)
@@ -222,7 +224,25 @@ def daybook_items():
     return items
 
 
+class Sync(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        data = json.dumps({"items": [], "cursor": 1, "more": False}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST
+
+    def log_message(self, *a):
+        pass
+
+
 def run_daybook():
+    server = ThreadingHTTPServer(("0.0.0.0", 9820), Sync)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    put("shared_prefs/daybook.xml", xml({"lan": "http://10.0.2.2:9820", "token": "demo"}))
     put("files/items.json", json.dumps(daybook_items()))
     put("shared_prefs/ui.xml", xml({"skipped": True}))
     start(5)
@@ -240,7 +260,7 @@ def run_daybook():
 # ------------------------------------------------------------------ Projector Remote
 
 def run_projectorremote():
-    put("shared_prefs/remote.xml", xml({"askedNotif": True, "favsV2": True}))
+    put("shared_prefs/remote.xml", xml({"askedNotif": True, "favsV2": True, "name": "Living room"}))
     start(5)
     shot("1-remote")
     for n, label in enumerate(["Touchpad", "Keyboard", "Tools"], start=2):
@@ -262,6 +282,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     apk = sorted(glob.glob("app/build/outputs/apk/debug/*.apk"))[0]
     adb("install", "-r", "-g", apk)
+    sh("cmd uimode night yes")
+    sh("service call alarm 3 s16 Asia/Kolkata", check=False)
     # clean status bar
     sh("settings put global sysui_demo_allowed 1")
     for cmd in ["-e command clock -e hhmm 0930", "-e command battery -e level 100 -e plugged false",
